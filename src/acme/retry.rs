@@ -3,7 +3,11 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-const INITIAL_DELAY: Duration = Duration::from_secs(5);
+// Let's Encrypt allows 5 authorization failures per identifier per account per
+// hour, refilling one every 12 minutes. This schedule (attempts at 0, 1, 5 and
+// 21 minutes) stays under that, leaving room for an attempt after a restart.
+const INITIAL_DELAY: Duration = Duration::from_secs(60);
+const BACKOFF_FACTOR: u32 = 4;
 const MAX_DELAY: Duration = Duration::from_secs(3600);
 
 /// Backoff state for a certificate whose last issuance attempt failed
@@ -22,7 +26,7 @@ impl RetrySchedule {
     /// Record a failed attempt, returning the delay before the next one
     pub fn record_failure(&mut self, name: &str, now: Instant) -> Duration {
         let delay = match self.pending.get(name) {
-            Some(backoff) => (backoff.delay * 2).min(MAX_DELAY),
+            Some(backoff) => (backoff.delay * BACKOFF_FACTOR).min(MAX_DELAY),
             None => INITIAL_DELAY,
         };
         self.pending.insert(
@@ -63,18 +67,36 @@ mod tests {
     const CHECK_INTERVAL: Duration = Duration::from_secs(3600);
 
     #[test]
-    fn test_delay_doubles_up_to_max() {
+    fn test_delay_grows_up_to_max() {
         let mut schedule = RetrySchedule::default();
         let now = Instant::now();
 
-        let delays: Vec<u64> = (0..12)
+        let delays: Vec<u64> = (0..5)
             .map(|_| schedule.record_failure("a", now).as_secs())
             .collect();
 
-        assert_eq!(
-            delays,
-            [5, 10, 20, 40, 80, 160, 320, 640, 1280, 2560, 3600, 3600]
-        );
+        assert_eq!(delays, [60, 240, 960, 3600, 3600]);
+    }
+
+    #[test]
+    fn test_persistent_failure_stays_within_rate_limit() {
+        // Let's Encrypt: bucket of 5 failures, refilling one every 12 minutes.
+        // At most 4 in any hour keeps one in reserve.
+        let mut schedule = RetrySchedule::default();
+        let start = Instant::now();
+        let mut attempts = vec![start];
+        for _ in 0..30 {
+            let last = attempts[attempts.len() - 1];
+            attempts.push(last + schedule.record_failure("a", last));
+        }
+
+        for (i, first) in attempts.iter().enumerate() {
+            let in_window = attempts[i..]
+                .iter()
+                .filter(|at| **at - *first < Duration::from_secs(3600))
+                .count();
+            assert!(in_window <= 4, "{in_window} attempts in one hour");
+        }
     }
 
     #[test]
