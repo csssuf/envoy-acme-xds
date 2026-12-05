@@ -28,6 +28,14 @@ This directory contains the configuration and scripts needed to run a fully cont
 ./test/run-test.sh --rebuild
 ```
 
+## Host Conflicts
+
+If the default subnet is already in use on the host, override it (the Envoy IP must be inside the subnet). Pass the same variables to `cleanup.sh`:
+
+```bash
+TEST_SUBNET=172.29.0.0/16 TEST_ENVOY_IP=172.29.0.10 ./test/run-test.sh --rebuild
+```
+
 ## Cleanup
 
 Reset test environment to clean state:
