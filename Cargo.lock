@@ -303,13 +303,11 @@ dependencies = [
 name = "envoy-acme-xds"
 version = "0.2.1"
 dependencies = [
- "anyhow",
  "async-stream",
  "chrono",
  "futures",
  "instant-acme",
  "prost",
- "prost-types",
  "rcgen",
  "sd-listen-fds",
  "serde",
@@ -965,15 +963,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
-]
-
-[[package]]
-name = "prost-types"
-version = "0.13.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52c2c1bf36ddb1a1c396b3601a3cec27c2462e45f07c386894ec3ccf5332bd16"
-dependencies = [
- "prost",
 ]
 
 [[package]]
