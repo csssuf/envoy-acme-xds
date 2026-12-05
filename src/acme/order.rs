@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use instant_acme::{
-    Account, AuthorizationStatus, Challenge, ChallengeType, Identifier, NewOrder, Order,
-    OrderStatus, Problem,
+    Account, AuthorizationStatus, AuthorizedIdentifier, Challenge, ChallengeType, Identifier,
+    NewOrder, Order, OrderStatus, Problem,
 };
 use rcgen::{
     CertificateParams, DistinguishedName, DnType, KeyPair, PKCS_ECDSA_P256_SHA256,
@@ -36,19 +36,16 @@ impl CertificateOrder {
         let identifiers: Vec<Identifier> =
             domains.iter().map(|d| Identifier::Dns(d.clone())).collect();
 
-        let mut order = account
-            .new_order(&NewOrder {
-                identifiers: &identifiers,
-            })
-            .await?;
+        let mut order = account.new_order(&NewOrder::new(&identifiers)).await?;
 
         // Process authorizations
-        let authorizations = order.authorizations().await?;
-        let mut challenges_to_complete = Vec::new();
+        let mut authorizations = order.authorizations();
+        let mut has_pending_challenges = false;
 
-        for authz in &authorizations {
+        while let Some(authz) = authorizations.next().await {
+            let mut authz = authz?;
             debug!(
-                identifier = ?authz.identifier,
+                identifier = %authz.identifier(),
                 status = ?authz.status,
                 "Processing authorization"
             );
@@ -56,44 +53,41 @@ impl CertificateOrder {
             match authz.status {
                 AuthorizationStatus::Pending => {
                     // Find HTTP-01 challenge
-                    let challenge = authz
-                        .challenges
-                        .iter()
-                        .find(|c| c.r#type == ChallengeType::Http01)
-                        .ok_or_else(|| {
-                            Error::ChallengeFailed("No HTTP-01 challenge available".to_string())
-                        })?;
-
-                    // Get key authorization
-                    let key_auth = order.key_authorization(challenge);
+                    let challenge = authz.challenge(ChallengeType::Http01).ok_or_else(|| {
+                        Error::ChallengeFailed("No HTTP-01 challenge available".to_string())
+                    })?;
 
                     // Add to challenge state
                     let active_challenge = ActiveChallenge {
                         token: challenge.token.clone(),
-                        key_authorization: key_auth.as_str().to_string(),
+                        key_authorization: challenge.key_authorization().as_str().to_string(),
                         cert_name: cert_name.to_string(),
                     };
 
                     challenge_state.add(active_challenge).await;
-                    challenges_to_complete.push(challenge.url.clone());
+                    has_pending_challenges = true;
                 }
                 AuthorizationStatus::Valid => {
                     debug!("Authorization already valid");
                 }
                 AuthorizationStatus::Invalid
                 | AuthorizationStatus::Revoked
-                | AuthorizationStatus::Expired => {
+                | AuthorizationStatus::Expired
+                | AuthorizationStatus::Deactivated => {
                     let summary = Self::summarize_challenge_errors(&authz.challenges);
-                    Self::log_challenge_errors(cert_name, &authz.identifier, &authz.challenges);
+                    Self::log_challenge_errors(cert_name, &authz.identifier(), &authz.challenges);
                     challenge_state.clear_for_cert(cert_name).await;
                     return Err(Error::ChallengeFailed(match summary {
                         Some(summary) => format!(
-                            "Authorization {:?} for {:?} failed: {}",
-                            authz.status, authz.identifier, summary
+                            "Authorization {:?} for {} failed: {}",
+                            authz.status,
+                            authz.identifier(),
+                            summary
                         ),
                         None => format!(
-                            "Authorization {:?} for {:?} failed without problem details",
-                            authz.status, authz.identifier
+                            "Authorization {:?} for {} failed without problem details",
+                            authz.status,
+                            authz.identifier()
                         ),
                     }));
                 }
@@ -101,16 +95,14 @@ impl CertificateOrder {
         }
 
         // Notify that challenges are ready (triggers xDS update)
-        let challenge_result = if !challenges_to_complete.is_empty() {
+        let challenge_result = if has_pending_challenges {
             on_challenges_ready();
 
             // Small delay to allow xDS to propagate
             tokio::time::sleep(Duration::from_secs(2)).await;
 
             // Signal challenges ready to ACME server
-            for url in &challenges_to_complete {
-                order.set_challenge_ready(url).await?;
-            }
+            Self::set_challenges_ready(&mut order).await?;
 
             // Wait for challenges to complete
             Self::wait_for_order_ready(&mut order, cert_name, domains).await
@@ -126,7 +118,7 @@ impl CertificateOrder {
         let (csr_der, key_pair) = Self::generate_csr(domains, key_type)?;
 
         // Finalize order
-        order.finalize(&csr_der).await?;
+        order.finalize_csr(&csr_der).await?;
 
         // Wait for certificate
         Self::wait_for_order_ready(&mut order, cert_name, domains).await?;
@@ -140,6 +132,25 @@ impl CertificateOrder {
         info!(cert_name, "Certificate issued successfully");
 
         Ok((cert_chain_pem, key_pair.serialize_pem(), key_pair))
+    }
+
+    /// Tell the ACME server that every pending HTTP-01 challenge can be validated
+    async fn set_challenges_ready(order: &mut Order) -> Result<()> {
+        // The authorizations were fetched earlier and are cached on the order
+        let mut authorizations = order.authorizations();
+
+        while let Some(authz) = authorizations.next().await {
+            let mut authz = authz?;
+            if authz.status != AuthorizationStatus::Pending {
+                continue;
+            }
+
+            if let Some(mut challenge) = authz.challenge(ChallengeType::Http01) {
+                challenge.set_ready().await?;
+            }
+        }
+
+        Ok(())
     }
 
     /// Wait for order to reach ready/valid state
@@ -206,11 +217,12 @@ impl CertificateOrder {
     }
 
     async fn log_authorization_problems(order: &mut Order, cert_name: &str) -> Result<()> {
-        let authorizations = order.authorizations().await?;
+        let mut authorizations = order.authorizations();
         let mut logged = false;
 
-        for authz in &authorizations {
-            if Self::log_challenge_errors(cert_name, &authz.identifier, &authz.challenges) {
+        while let Some(authz) = authorizations.next().await {
+            let authz = authz?;
+            if Self::log_challenge_errors(cert_name, &authz.identifier(), &authz.challenges) {
                 logged = true;
             }
         }
@@ -265,7 +277,7 @@ impl CertificateOrder {
 
     fn log_challenge_errors(
         cert_name: &str,
-        identifier: &Identifier,
+        identifier: &AuthorizedIdentifier<'_>,
         challenges: &[Challenge],
     ) -> bool {
         let mut logged = false;
@@ -275,7 +287,7 @@ impl CertificateOrder {
                 logged = true;
                 error!(
                     cert_name,
-                    identifier = ?identifier,
+                    identifier = %identifier,
                     challenge_type = ?challenge.r#type,
                     challenge_status = ?challenge.status,
                     problem_detail = ?problem.detail,

@@ -19,10 +19,10 @@ prost = "0.13"
 xds-api = { version = "0.2", features = ["pbjson"] }
 
 # ACME
-instant-acme = "0.7"
+instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "ring"] }
 
 # Certificate generation
-rcgen = "0.13"
+rcgen = "0.14"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -33,14 +33,14 @@ serde_yaml = "0.9"
 chrono = { version = "0.4", features = ["serde"] }
 
 # Error handling
-thiserror = "1"
+thiserror = "2"
 
 # Logging
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # X.509 parsing (for expiry checking)
-x509-parser = "0.16"
+x509-parser = "0.18"
 
 # Async utilities
 async-stream = "0.3"

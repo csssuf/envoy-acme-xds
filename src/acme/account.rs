@@ -47,22 +47,23 @@ impl AcmeAccount {
         // Try to load existing account
         if let Some(credentials) = storage.load_account().await? {
             info!("Restoring existing ACME account");
-            let account = Account::from_credentials(credentials).await?;
+            let account = Account::builder()?.from_credentials(credentials).await?;
             return Ok(account);
         }
 
         // Create new account
         info!("Creating new ACME account");
-        let (account, credentials) = Account::create(
-            &NewAccount {
-                contact: &[],
-                terms_of_service_agreed: true,
-                only_return_existing: false,
-            },
-            directory_url,
-            None,
-        )
-        .await?;
+        let (account, credentials) = Account::builder()?
+            .create(
+                &NewAccount {
+                    contact: &[],
+                    terms_of_service_agreed: true,
+                    only_return_existing: false,
+                },
+                directory_url.to_string(),
+                None,
+            )
+            .await?;
 
         // Save credentials
         storage.save_account(&credentials).await?;
