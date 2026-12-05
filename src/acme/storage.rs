@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use instant_acme::AccountCredentials;
 use serde::{Deserialize, Serialize};
 
+use crate::config::KeyType;
 use crate::error::{Error, Result};
 
 /// Manages filesystem storage for ACME account and certificates
@@ -158,4 +159,82 @@ pub fn parse_certificate_expiry(pem: &str) -> Result<DateTime<Utc>> {
     let timestamp = not_after.timestamp();
 
     DateTime::from_timestamp(timestamp, 0).ok_or(Error::X509InvalidTimestamp)
+}
+
+/// Detect the key algorithm of the leaf certificate in a PEM chain
+///
+/// Returns `None` if the public key is not one of the supported `KeyType`s.
+pub fn parse_certificate_key_type(pem: &str) -> Result<Option<KeyType>> {
+    use x509_parser::error::{PEMError, X509Error};
+    use x509_parser::oid_registry::{OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY, OID_NIST_EC_P384};
+    use x509_parser::prelude::*;
+
+    let (_, pem_block) = parse_x509_pem(pem.as_bytes()).map_err(|e| {
+        let pem_error = match e {
+            x509_parser::nom::Err::Error(err) | x509_parser::nom::Err::Failure(err) => err,
+            x509_parser::nom::Err::Incomplete(_) => PEMError::IncompletePEM,
+        };
+        Error::X509Pem { source: pem_error }
+    })?;
+
+    let (_, cert) =
+        X509Certificate::from_der(&pem_block.contents).map_err(|e| Error::X509Parse {
+            source: X509Error::from(e),
+        })?;
+
+    let algorithm = &cert.public_key().algorithm;
+    if algorithm.algorithm != OID_KEY_TYPE_EC_PUBLIC_KEY {
+        return Ok(None);
+    }
+
+    let curve = algorithm.parameters.as_ref().and_then(|p| p.as_oid().ok());
+    Ok(match curve {
+        Some(oid) if oid == OID_EC_P256 => Some(KeyType::EcdsaP256),
+        Some(oid) if oid == OID_NIST_EC_P384 => Some(KeyType::EcdsaP384),
+        _ => None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use rcgen::{
+        CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384, PKCS_ED25519,
+    };
+
+    use super::*;
+
+    fn self_signed_pem(alg: &'static rcgen::SignatureAlgorithm) -> String {
+        let key_pair = KeyPair::generate_for(alg).unwrap();
+        let params = CertificateParams::new(vec!["example.com".to_string()]).unwrap();
+        params.self_signed(&key_pair).unwrap().pem()
+    }
+
+    #[test]
+    fn test_key_type_detects_p256() {
+        let pem = self_signed_pem(&PKCS_ECDSA_P256_SHA256);
+        assert_eq!(
+            parse_certificate_key_type(&pem).unwrap(),
+            Some(KeyType::EcdsaP256)
+        );
+    }
+
+    #[test]
+    fn test_key_type_detects_p384() {
+        let pem = self_signed_pem(&PKCS_ECDSA_P384_SHA384);
+        assert_eq!(
+            parse_certificate_key_type(&pem).unwrap(),
+            Some(KeyType::EcdsaP384)
+        );
+    }
+
+    #[test]
+    fn test_key_type_unsupported_algorithm() {
+        let pem = self_signed_pem(&PKCS_ED25519);
+        assert_eq!(parse_certificate_key_type(&pem).unwrap(), None);
+    }
+
+    #[test]
+    fn test_key_type_invalid_pem() {
+        assert!(parse_certificate_key_type("not a certificate").is_err());
+    }
 }

@@ -55,6 +55,33 @@ pub struct CertificateConfig {
 
     /// List of domains to include on the certificate
     pub domains: Vec<String>,
+
+    /// Private key algorithm for the certificate (defaults to ecdsa-p256).
+    /// Changing this forces the certificate to be reissued on the next check.
+    #[serde(default)]
+    pub key_type: KeyType,
+}
+
+/// Private key algorithm used for issued certificates
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum KeyType {
+    /// ECDSA with the NIST P-256 curve
+    #[default]
+    #[serde(rename = "ecdsa-p256")]
+    EcdsaP256,
+
+    /// ECDSA with the NIST P-384 curve
+    #[serde(rename = "ecdsa-p384")]
+    EcdsaP384,
+}
+
+impl std::fmt::Display for KeyType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            KeyType::EcdsaP256 => f.write_str("ecdsa-p256"),
+            KeyType::EcdsaP384 => f.write_str("ecdsa-p384"),
+        }
+    }
 }
 
 /// Workload Envoy configuration - mirrors static_resources structure

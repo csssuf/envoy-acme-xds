@@ -4,9 +4,13 @@ use instant_acme::{
     Account, AuthorizationStatus, Challenge, ChallengeType, Identifier, NewOrder, Order,
     OrderStatus, Problem,
 };
-use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair, PKCS_ECDSA_P256_SHA256};
+use rcgen::{
+    CertificateParams, DistinguishedName, DnType, KeyPair, PKCS_ECDSA_P256_SHA256,
+    PKCS_ECDSA_P384_SHA384,
+};
 use tracing::{debug, error, info, warn};
 
+use crate::config::KeyType;
 use crate::error::{Error, Result};
 
 use super::challenge::{ActiveChallenge, ChallengeState};
@@ -22,6 +26,7 @@ impl CertificateOrder {
         account: &Account,
         cert_name: &str,
         domains: &[String],
+        key_type: KeyType,
         challenge_state: &ChallengeState,
         on_challenges_ready: impl Fn() + Send,
     ) -> Result<(String, String, KeyPair)> {
@@ -118,7 +123,7 @@ impl CertificateOrder {
         challenge_result?;
 
         // Generate CSR
-        let (csr_der, key_pair) = Self::generate_csr(domains)?;
+        let (csr_der, key_pair) = Self::generate_csr(domains, key_type)?;
 
         // Finalize order
         order.finalize(&csr_der).await?;
@@ -315,8 +320,12 @@ impl CertificateOrder {
     }
 
     /// Generate a CSR for the given domains
-    fn generate_csr(domains: &[String]) -> Result<(Vec<u8>, KeyPair)> {
-        let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+    fn generate_csr(domains: &[String], key_type: KeyType) -> Result<(Vec<u8>, KeyPair)> {
+        let algorithm = match key_type {
+            KeyType::EcdsaP256 => &PKCS_ECDSA_P256_SHA256,
+            KeyType::EcdsaP384 => &PKCS_ECDSA_P384_SHA384,
+        };
+        let key_pair = KeyPair::generate_for(algorithm)?;
 
         let mut distinguished_name = DistinguishedName::new();
         distinguished_name.push(DnType::CommonName, domains[0].clone());

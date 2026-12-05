@@ -23,7 +23,9 @@ certificates:
       - site-a.example.com
       - www.site-a.example.com
 
+  # Explicit P-384 key; the other certificates use the default (ecdsa-p256)
   - name: site-b
+    key_type: ecdsa-p384
     domains:
       - site-b.example.com
 

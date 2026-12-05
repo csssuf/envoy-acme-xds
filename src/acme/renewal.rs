@@ -7,14 +7,16 @@ use tokio::sync::RwLock;
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
-use crate::config::CertificateConfig;
+use crate::config::{CertificateConfig, KeyType};
 use crate::error::Result;
 use crate::xds::XdsState;
 
 use super::challenge::ChallengeState;
 use super::order::CertificateOrder;
 use super::retry::RetrySchedule;
-use super::storage::{CertificateStorage, StoredCert, parse_certificate_expiry};
+use super::storage::{
+    CertificateStorage, StoredCert, parse_certificate_expiry, parse_certificate_key_type,
+};
 
 /// Manages background certificate renewal
 pub struct RenewalManager {
@@ -76,7 +78,7 @@ impl RenewalManager {
                 continue;
             }
 
-            match self.check_certificate(&cert_config.name).await {
+            match self.check_certificate(cert_config).await {
                 Ok(true) => {
                     info!(name = cert_config.name, "Certificate needs renewal");
                     self.renew_or_schedule_retry(cert_config).await;
@@ -116,7 +118,8 @@ impl RenewalManager {
     }
 
     /// Check if a certificate needs renewal
-    async fn check_certificate(&self, name: &str) -> Result<bool> {
+    async fn check_certificate(&self, cert_config: &CertificateConfig) -> Result<bool> {
+        let name = cert_config.name.as_str();
         let cert = match self.storage.load_certificate(name).await? {
             Some(c) => c,
             None => {
@@ -124,6 +127,10 @@ impl RenewalManager {
                 return Ok(true);
             }
         };
+
+        if Self::key_type_mismatch(cert_config, &cert) {
+            return Ok(true);
+        }
 
         let now = Utc::now();
         let days_until_expiry = (cert.not_after - now).num_days();
@@ -138,6 +145,36 @@ impl RenewalManager {
         Ok(days_until_expiry < self.renewal_threshold_days)
     }
 
+    /// Whether the stored certificate's key algorithm differs from the configured one
+    ///
+    /// An unparseable or unsupported stored key is treated as a mismatch so the
+    /// certificate gets reissued with the configured algorithm.
+    fn key_type_mismatch(cert_config: &CertificateConfig, cert: &StoredCert) -> bool {
+        let stored: Option<KeyType> = match parse_certificate_key_type(&cert.cert_chain_pem) {
+            Ok(key_type) => key_type,
+            Err(e) => {
+                warn!(
+                    name = cert_config.name,
+                    error = %e,
+                    "Failed to determine stored certificate key type"
+                );
+                None
+            }
+        };
+
+        if stored == Some(cert_config.key_type) {
+            return false;
+        }
+
+        info!(
+            name = cert_config.name,
+            configured = %cert_config.key_type,
+            stored = stored.map(|k| k.to_string()).unwrap_or_else(|| "unknown".to_string()),
+            "Stored certificate key type does not match configuration"
+        );
+        true
+    }
+
     /// Renew a specific certificate
     async fn renew_certificate(&self, cert_config: &CertificateConfig) -> Result<()> {
         let account = self.account.read().await;
@@ -147,6 +184,7 @@ impl RenewalManager {
             &account,
             &cert_config.name,
             &cert_config.domains,
+            cert_config.key_type,
             &self.challenge_state,
             move || {
                 // Trigger xDS rebuild when challenges are ready
@@ -196,15 +234,22 @@ impl RenewalManager {
                         days_until_expiry, "Loading existing certificate"
                     );
 
+                    let mismatch = Self::key_type_mismatch(cert_config, &cert);
+
                     // Load into xDS state
                     self.xds_state
                         .update_secret(&cert_config.name, cert.cert_chain_pem, cert.private_key_pem)
                         .await;
-                    continue;
+
+                    // On a key type change, keep serving the existing
+                    // certificate until its replacement has been issued
+                    if !mismatch {
+                        continue;
+                    }
                 }
             }
 
-            // Certificate doesn't exist or is expired, issue new one
+            // Certificate is missing, expired or has the wrong key type, issue new one
             info!(name = cert_config.name, "Issuing new certificate");
             self.renew_or_schedule_retry(cert_config).await;
         }

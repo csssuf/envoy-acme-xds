@@ -169,17 +169,37 @@ fi
 run_test "Envoy HTTP port" \
     'curl -sf -o /dev/null -w "%{http_code}" http://localhost:8080/ 2>/dev/null | grep -qE "^(200|301|302|308)$"'
 
-# Poll until Envoy serves a certificate for the given SNI name. Early issuance
-# attempts can fail while Envoy is still starting, so this relies on retries.
-wait_for_cert() {
+# Helpers for inspecting the certificate Envoy serves for a given SNI name.
+# Prints the EC curve (prime256v1 / secp384r1) or nothing if no cert is served yet.
+served_curve() {
     local sni=$1
-    local max_attempts=${2:-60}
+    echo | openssl s_client -connect localhost:8443 -servername "${sni}" 2>/dev/null \
+        | openssl x509 -noout -text 2>/dev/null \
+        | sed -n 's/.*ASN1 OID: //p'
+}
+
+served_serial() {
+    local sni=$1
+    echo | openssl s_client -connect localhost:8443 -servername "${sni}" 2>/dev/null \
+        | openssl x509 -noout -serial 2>/dev/null
+}
+
+# Poll until the certificate served for an SNI name uses the expected curve.
+# Optional third arg: a serial that must NOT be the one served (i.e. must have been reissued).
+wait_for_curve() {
+    local sni=$1
+    local expected=$2
+    local old_serial=${3:-}
+    local max_attempts=${4:-60}
     local attempt=1
 
     while [[ $attempt -le $max_attempts ]]; do
-        if echo | openssl s_client -connect localhost:8443 -servername "${sni}" 2>/dev/null \
-            | openssl x509 -noout 2>/dev/null; then
-            return 0
+        if [[ "$(served_curve "${sni}")" == "${expected}" ]]; then
+            local serial
+            serial="$(served_serial "${sni}")"
+            if [[ -z "${old_serial}" || "${serial}" != "${old_serial}" ]]; then
+                return 0
+            fi
         fi
         sleep 2
         ((attempt++))
@@ -187,10 +207,40 @@ wait_for_cert() {
     return 1
 }
 
-# Test: every configured certificate is eventually issued and served
-run_test "site-a certificate served" 'wait_for_cert site-a.example.com'
-run_test "site-b certificate served" 'wait_for_cert site-b.example.com'
-run_test "api certificate served" 'wait_for_cert api.example.com'
+# Test: certificates are issued with the configured key type
+# (site-a and api use the default ecdsa-p256, site-b is configured ecdsa-p384)
+run_test "site-a cert uses default P-256 key" \
+    'wait_for_curve site-a.example.com prime256v1'
+run_test "site-b cert uses configured P-384 key" \
+    'wait_for_curve site-b.example.com secp384r1'
+run_test "api cert uses default P-256 key" \
+    'wait_for_curve api.example.com prime256v1'
+
+# Test: changing key_type forces reissuance of an already-issued certificate.
+# Restart xds-server on the same volume with site-a -> P-384 and site-b -> P-256.
+# api is unchanged and must keep the same certificate (no needless reissue).
+if [[ "${SYSTEMD_MODE}" != "true" ]]; then
+    SITE_A_SERIAL="$(served_serial site-a.example.com || true)"
+    SITE_B_SERIAL="$(served_serial site-b.example.com || true)"
+    API_SERIAL="$(served_serial api.example.com || true)"
+
+    SWITCH_CONFIG="$(mktemp)"
+    sed -e 's/^  - name: site-a$/&\n    key_type: ecdsa-p384/' \
+        -e 's/^    key_type: ecdsa-p384$/    key_type: ecdsa-p256/' \
+        test/xds-config.yaml > "${SWITCH_CONFIG}"
+    chmod 644 "${SWITCH_CONFIG}"
+
+    log_info "Restarting xds-server with flipped key types..."
+    TEST_XDS_CONFIG="${SWITCH_CONFIG}" \
+        podman compose "${COMPOSE_FILES[@]}" up -d --no-deps --force-recreate xds-server
+
+    run_test "site-a reissued with P-384 after key_type change" \
+        'wait_for_curve site-a.example.com secp384r1 "${SITE_A_SERIAL}" 90'
+    run_test "site-b reissued with P-256 after key_type change" \
+        'wait_for_curve site-b.example.com prime256v1 "${SITE_B_SERIAL}" 90'
+    run_test "api cert not reissued when key_type unchanged" \
+        '[[ -n "${API_SERIAL}" && "$(served_serial api.example.com)" == "${API_SERIAL}" ]]'
+fi
 
 # Print summary
 echo ""
@@ -214,6 +264,7 @@ if [[ "${KEEP_RUNNING}" == "true" ]]; then
 else
     log_info "Stopping containers..."
     podman compose "${COMPOSE_FILES[@]}" down
+    rm -f "${SWITCH_CONFIG:-}"
 fi
 
 # Exit with appropriate code

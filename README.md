@@ -61,6 +61,7 @@ A list of certificates to manage:
 ```yaml
 certificates:
   - name: my-cert
+    key_type: ecdsa-p256
     domains:
       - example.com
       - www.example.com
@@ -68,6 +69,7 @@ certificates:
 
 - `name`: The SDS secret name used in Envoy configuration.
 - `domains`: List of domains to include in the certificate.
+- `key_type` (optional): Private key algorithm, `ecdsa-p256` (default) or `ecdsa-p384`. If the stored certificate's key doesn't match, it is reissued on the next check. Serving `ecdsa-p384` requires Envoy 1.33 or newer; Envoy 1.32 rejects non-P-256 ECDSA certificates.
 
 Failed issuance attempts are retried per certificate with exponential backoff, starting at 1 minute and growing by a factor of 4 up to one hour. This stays within Let's Encrypt's limit of 5 failed authorizations per domain per hour; the backoff is held in memory, so repeated restarts can still exceed it.
 
