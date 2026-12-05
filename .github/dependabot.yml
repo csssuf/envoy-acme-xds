@@ -6,6 +6,17 @@ updates:
       interval: daily
     commit-message:
       prefix: chore
+    ignore:
+      # xds-api is built against specific tonic and prost releases. Remove these
+      # once an xds-api release moves to newer ones, and bump all three together.
+      - dependency-name: tonic
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+      - dependency-name: prost
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
     groups:
       cargo:
         patterns:
