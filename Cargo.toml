@@ -19,10 +19,10 @@ prost = "0.13"
 xds-api = { version = "0.2", features = ["pbjson"] }
 
 # ACME
-instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "ring"] }
+instant-acme = "0.8"
 
 # Certificate generation
-rcgen = "0.14"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
