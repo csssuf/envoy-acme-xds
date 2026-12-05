@@ -25,10 +25,7 @@ impl SdsService {
         Self { state }
     }
 
-    async fn build_response(
-        state: &XdsState,
-        resource_names: &[String],
-    ) -> Result<DiscoveryResponse, Status> {
+    async fn build_response(state: &XdsState, resource_names: &[String]) -> DiscoveryResponse {
         let version = state.version_info().await;
         let secrets = state.get_secrets().await;
 
@@ -59,12 +56,12 @@ impl SdsService {
             "Building SDS response"
         );
 
-        Ok(DiscoveryResponse {
+        DiscoveryResponse {
             version_info: version,
             resources,
             type_url: SECRET_TYPE_URL.to_string(),
             ..Default::default()
-        })
+        }
     }
 }
 
@@ -91,12 +88,12 @@ impl SecretDiscoveryService for SdsService {
         let stream = async_stream::stream! {
             // Send initial response
             let resp = Self::build_response(&state, &resource_names).await;
-            yield resp;
+            yield Ok(resp);
 
             // Wait for updates
             while rx.recv().await.is_ok() {
                 let resp = Self::build_response(&state, &resource_names).await;
-                yield resp;
+                yield Ok(resp);
             }
         };
 
@@ -115,8 +112,7 @@ impl SecretDiscoveryService for SdsService {
         request: Request<DiscoveryRequest>,
     ) -> Result<Response<DiscoveryResponse>, Status> {
         let req = request.into_inner();
-        Self::build_response(&self.state, &req.resource_names)
-            .await
-            .map(Response::new)
+        let resp = Self::build_response(&self.state, &req.resource_names).await;
+        Ok(Response::new(resp))
     }
 }

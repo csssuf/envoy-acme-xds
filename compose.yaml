@@ -16,7 +16,7 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 172.28.0.0/16
+        - subnet: ${TEST_SUBNET:-172.28.0.0/16}
 
 volumes:
   xds-data:
@@ -30,10 +30,10 @@ services:
       # Skip sleep delays during validation
       PEBBLE_VA_NOSLEEP: "1"
     extra_hosts:
-      - "site-a.example.com:172.28.0.10"
-      - "www.site-a.example.com:172.28.0.10"
-      - "site-b.example.com:172.28.0.10"
-      - "api.example.com:172.28.0.10"
+      - "site-a.example.com:${TEST_ENVOY_IP:-172.28.0.10}"
+      - "www.site-a.example.com:${TEST_ENVOY_IP:-172.28.0.10}"
+      - "site-b.example.com:${TEST_ENVOY_IP:-172.28.0.10}"
+      - "api.example.com:${TEST_ENVOY_IP:-172.28.0.10}"
     volumes:
       - ./test/pebble:/test/config:ro,Z
       - ./certificates:/test/certs:ro,z
@@ -79,7 +79,7 @@ services:
       - "9901:9901"  # Admin interface
     networks:
       test-net:
-        ipv4_address: 172.28.0.10
+        ipv4_address: ${TEST_ENVOY_IP:-172.28.0.10}
         aliases:
           - envoy
     depends_on:

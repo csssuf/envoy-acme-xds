@@ -24,7 +24,7 @@ impl LdsService {
         Self { state }
     }
 
-    async fn build_response(state: &XdsState) -> Result<DiscoveryResponse, Status> {
+    async fn build_response(state: &XdsState) -> DiscoveryResponse {
         let version = state.version_info().await;
         let listeners = state.get_listeners().await;
 
@@ -42,12 +42,12 @@ impl LdsService {
             "Building LDS response"
         );
 
-        Ok(DiscoveryResponse {
+        DiscoveryResponse {
             version_info: version,
             resources,
             type_url: LISTENER_TYPE_URL.to_string(),
             ..Default::default()
-        })
+        }
     }
 }
 
@@ -71,12 +71,12 @@ impl ListenerDiscoveryService for LdsService {
         let stream = async_stream::stream! {
             // Send initial response
             let resp = Self::build_response(&state).await;
-            yield resp;
+            yield Ok(resp);
 
             // Wait for updates
             while rx.recv().await.is_ok() {
                 let resp = Self::build_response(&state).await;
-                yield resp;
+                yield Ok(resp);
             }
         };
 
@@ -94,6 +94,6 @@ impl ListenerDiscoveryService for LdsService {
         &self,
         _request: Request<DiscoveryRequest>,
     ) -> Result<Response<DiscoveryResponse>, Status> {
-        Self::build_response(&self.state).await.map(Response::new)
+        Ok(Response::new(Self::build_response(&self.state).await))
     }
 }
