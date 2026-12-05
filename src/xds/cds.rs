@@ -24,7 +24,7 @@ impl CdsService {
         Self { state }
     }
 
-    async fn build_response(state: &XdsState) -> Result<DiscoveryResponse, Status> {
+    async fn build_response(state: &XdsState) -> DiscoveryResponse {
         let version = state.version_info().await;
         let clusters = state.get_clusters().await;
 
@@ -42,12 +42,12 @@ impl CdsService {
             "Building CDS response"
         );
 
-        Ok(DiscoveryResponse {
+        DiscoveryResponse {
             version_info: version,
             resources,
             type_url: CLUSTER_TYPE_URL.to_string(),
             ..Default::default()
-        })
+        }
     }
 }
 
@@ -70,12 +70,12 @@ impl ClusterDiscoveryService for CdsService {
         let stream = async_stream::stream! {
             // Send initial response
             let resp = Self::build_response(&state).await;
-            yield resp;
+            yield Ok(resp);
 
             // Wait for updates
             while rx.recv().await.is_ok() {
                 let resp = Self::build_response(&state).await;
-                yield resp;
+                yield Ok(resp);
             }
         };
 
@@ -93,6 +93,6 @@ impl ClusterDiscoveryService for CdsService {
         &self,
         _request: Request<DiscoveryRequest>,
     ) -> Result<Response<DiscoveryResponse>, Status> {
-        Self::build_response(&self.state).await.map(Response::new)
+        Ok(Response::new(Self::build_response(&self.state).await))
     }
 }

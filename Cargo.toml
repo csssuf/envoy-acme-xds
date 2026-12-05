@@ -14,7 +14,6 @@ tokio-stream = { version = "0.1", features = ["net"] }
 # gRPC
 tonic = "0.12"
 prost = "0.13"
-prost-types = "0.13"
 
 # xDS API types
 xds-api = { version = "0.2", features = ["pbjson"] }
@@ -35,7 +34,6 @@ chrono = { version = "0.4", features = ["serde"] }
 
 # Error handling
 thiserror = "1"
-anyhow = "1"
 
 # Logging
 tracing = "0.1"
