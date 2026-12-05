@@ -69,6 +69,8 @@ certificates:
 - `name`: The SDS secret name used in Envoy configuration.
 - `domains`: List of domains to include in the certificate.
 
+Failed issuance attempts are retried per certificate with exponential backoff, starting at 5 seconds and doubling up to one hour.
+
 ### Envoy Resources (`envoy`)
 
 This section defines the `listeners` and `clusters` that will be served via xDS. The format matches Envoy's V3 API.
