@@ -52,7 +52,7 @@ services:
       dockerfile: Containerfile
     volumes:
       - xds-data:/var/lib/envoy-acme-xds
-      - ./test/xds-config.yaml:/etc/envoy-acme-xds/config.yaml:ro,Z
+      - ${TEST_XDS_CONFIG:-./test/xds-config.yaml}:/etc/envoy-acme-xds/config.yaml:ro,Z
       - ./certificates/pebble-ca.pem:/etc/envoy-acme-xds/ca.pem:ro,z
     environment:
       RUST_LOG: "envoy_acme_xds=debug,tower=debug,tonic=debug,h2=debug,info"
@@ -65,7 +65,7 @@ services:
 
   # Envoy proxy
   envoy:
-    image: docker.io/envoyproxy/envoy:v1.32-latest
+    image: docker.io/envoyproxy/envoy:v1.33-latest
     entrypoint: ["envoy"]
     command: ["-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
     user: "0:0"  # Run as root to bind to privileged ports

@@ -78,6 +78,7 @@ fn validate_config(config: &Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::KeyType;
 
     #[test]
     fn test_valid_config() {
@@ -152,5 +153,51 @@ certificates:
 "#;
         let config: Config = serde_yaml::from_str(yaml).unwrap();
         assert!(validate_config(&config).is_err());
+    }
+
+    #[test]
+    fn test_key_type_defaults_to_p256() {
+        let yaml = r#"
+meta:
+  storage_dir: /tmp/test
+
+certificates:
+  - name: example
+    domains:
+      - example.com
+"#;
+        let config: Config = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.certificates[0].key_type, KeyType::EcdsaP256);
+    }
+
+    #[test]
+    fn test_key_type_p384() {
+        let yaml = r#"
+meta:
+  storage_dir: /tmp/test
+
+certificates:
+  - name: example
+    domains:
+      - example.com
+    key_type: ecdsa-p384
+"#;
+        let config: Config = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.certificates[0].key_type, KeyType::EcdsaP384);
+    }
+
+    #[test]
+    fn test_key_type_invalid() {
+        let yaml = r#"
+meta:
+  storage_dir: /tmp/test
+
+certificates:
+  - name: example
+    domains:
+      - example.com
+    key_type: rsa-2048
+"#;
+        assert!(serde_yaml::from_str::<Config>(yaml).is_err());
     }
 }

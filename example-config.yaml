@@ -27,6 +27,10 @@ certificates:
       - www.example.com
 
   - name: api
+    # Private key algorithm: ecdsa-p256 (default) or ecdsa-p384.
+    # Changing this reissues an already-issued certificate on the next check.
+    # ecdsa-p384 requires Envoy 1.33 or newer.
+    key_type: ecdsa-p384
     domains:
       - api.example.com
 

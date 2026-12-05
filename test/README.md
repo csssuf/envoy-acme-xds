@@ -184,6 +184,10 @@ curl -sk https://localhost:15000/cert-status-by-serial | jq .
 podman compose logs -f xds-server
 ```
 
+## Key Type Tests
+
+`xds-config.yaml` issues `site-b` with `key_type: ecdsa-p384` and the other certificates with the default (`ecdsa-p256`). `run-test.sh` checks the curve of the certificate Envoy serves for each SNI name, then restarts `xds-server` on the same volume with a generated config that flips the key types (site-a → P-384, site-b → P-256, passed via `TEST_XDS_CONFIG`) and verifies those two certificates are reissued with the new curve while `api` keeps its original certificate. This phase is skipped with `--systemd`.
+
 ## Test Configuration
 
 The test uses these domains:
