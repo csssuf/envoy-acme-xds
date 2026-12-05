@@ -4,6 +4,7 @@ use std::time::Duration;
 use chrono::Utc;
 use instant_acme::Account;
 use tokio::sync::RwLock;
+use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
 use crate::config::CertificateConfig;
@@ -12,6 +13,7 @@ use crate::xds::XdsState;
 
 use super::challenge::ChallengeState;
 use super::order::CertificateOrder;
+use super::retry::RetrySchedule;
 use super::storage::{CertificateStorage, StoredCert, parse_certificate_expiry};
 
 /// Manages background certificate renewal
@@ -22,6 +24,7 @@ pub struct RenewalManager {
     xds_state: Arc<XdsState>,
     certificates: Vec<CertificateConfig>,
     renewal_threshold_days: i64,
+    retries: RetrySchedule,
 }
 
 impl RenewalManager {
@@ -39,11 +42,12 @@ impl RenewalManager {
             xds_state,
             certificates,
             renewal_threshold_days: 30,
+            retries: RetrySchedule::default(),
         }
     }
 
     /// Run the renewal check loop
-    pub async fn run(self, check_interval: Duration) {
+    pub async fn run(mut self, check_interval: Duration) {
         info!(
             ?check_interval,
             threshold_days = self.renewal_threshold_days,
@@ -55,28 +59,29 @@ impl RenewalManager {
                 error!("Renewal check failed: {}", e);
             }
 
-            tokio::time::sleep(check_interval).await;
+            // Wake early if a failed certificate is due for a retry
+            let delay = self.retries.sleep_duration(Instant::now(), check_interval);
+            tokio::time::sleep(delay).await;
         }
     }
 
     /// Check all certificates and renew if needed
-    pub async fn check_and_renew(&self) -> Result<()> {
+    ///
+    /// Certificates still backing off after a failed attempt are skipped.
+    pub async fn check_and_renew(&mut self) -> Result<()> {
         debug!("Checking certificates for renewal");
 
-        for cert_config in &self.certificates {
+        for cert_config in &self.certificates.clone() {
+            if self.retries.is_waiting(&cert_config.name, Instant::now()) {
+                continue;
+            }
+
             match self.check_certificate(&cert_config.name).await {
-                Ok(needs_renewal) => {
-                    if needs_renewal {
-                        info!(name = cert_config.name, "Certificate needs renewal");
-                        if let Err(e) = self.renew_certificate(cert_config).await {
-                            error!(
-                                name = cert_config.name,
-                                error = %e,
-                                "Failed to renew certificate"
-                            );
-                        }
-                    }
+                Ok(true) => {
+                    info!(name = cert_config.name, "Certificate needs renewal");
+                    self.renew_or_schedule_retry(cert_config).await;
                 }
+                Ok(false) => self.retries.clear(&cert_config.name),
                 Err(e) => {
                     warn!(
                         name = cert_config.name,
@@ -84,18 +89,30 @@ impl RenewalManager {
                         "Failed to check certificate"
                     );
                     // If we can't check, try to issue
-                    if let Err(e) = self.renew_certificate(cert_config).await {
-                        error!(
-                            name = cert_config.name,
-                            error = %e,
-                            "Failed to issue certificate"
-                        );
-                    }
+                    self.renew_or_schedule_retry(cert_config).await;
                 }
             }
         }
 
         Ok(())
+    }
+
+    /// Renew a certificate, backing off exponentially if the attempt fails
+    async fn renew_or_schedule_retry(&mut self, cert_config: &CertificateConfig) {
+        match self.renew_certificate(cert_config).await {
+            Ok(()) => self.retries.clear(&cert_config.name),
+            Err(e) => {
+                let delay = self
+                    .retries
+                    .record_failure(&cert_config.name, Instant::now());
+                error!(
+                    name = cert_config.name,
+                    error = %e,
+                    retry_in_secs = delay.as_secs(),
+                    "Failed to issue certificate"
+                );
+            }
+        }
     }
 
     /// Check if a certificate needs renewal
@@ -164,10 +181,10 @@ impl RenewalManager {
     }
 
     /// Initial certificate issuance for all configured certificates
-    pub async fn initial_issuance(&self) -> Result<()> {
+    pub async fn initial_issuance(&mut self) -> Result<()> {
         info!("Performing initial certificate check/issuance");
 
-        for cert_config in &self.certificates {
+        for cert_config in &self.certificates.clone() {
             // Check if certificate exists and is valid
             if let Ok(Some(cert)) = self.storage.load_certificate(&cert_config.name).await {
                 let now = Utc::now();
@@ -189,13 +206,7 @@ impl RenewalManager {
 
             // Certificate doesn't exist or is expired, issue new one
             info!(name = cert_config.name, "Issuing new certificate");
-            if let Err(e) = self.renew_certificate(cert_config).await {
-                error!(
-                    name = cert_config.name,
-                    error = %e,
-                    "Failed to issue certificate on startup"
-                );
-            }
+            self.renew_or_schedule_retry(cert_config).await;
         }
 
         Ok(())

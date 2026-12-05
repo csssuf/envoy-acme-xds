@@ -2,6 +2,7 @@ mod account;
 mod challenge;
 mod order;
 mod renewal;
+mod retry;
 mod storage;
 
 pub use account::AcmeAccount;

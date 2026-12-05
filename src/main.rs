@@ -100,7 +100,7 @@ async fn run(config: Config) -> error::Result<()> {
     xds_state.update_clusters(workload_clusters).await;
 
     // Create renewal manager
-    let renewal_manager = RenewalManager::new(
+    let mut renewal_manager = RenewalManager::new(
         storage.clone(),
         account.clone(),
         challenge_state.clone(),

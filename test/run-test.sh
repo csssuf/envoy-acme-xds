@@ -169,6 +169,29 @@ fi
 run_test "Envoy HTTP port" \
     'curl -sf -o /dev/null -w "%{http_code}" http://localhost:8080/ 2>/dev/null | grep -qE "^(200|301|302|308)$"'
 
+# Poll until Envoy serves a certificate for the given SNI name. Early issuance
+# attempts can fail while Envoy is still starting, so this relies on retries.
+wait_for_cert() {
+    local sni=$1
+    local max_attempts=${2:-60}
+    local attempt=1
+
+    while [[ $attempt -le $max_attempts ]]; do
+        if echo | openssl s_client -connect localhost:8443 -servername "${sni}" 2>/dev/null \
+            | openssl x509 -noout 2>/dev/null; then
+            return 0
+        fi
+        sleep 2
+        ((attempt++))
+    done
+    return 1
+}
+
+# Test: every configured certificate is eventually issued and served
+run_test "site-a certificate served" 'wait_for_cert site-a.example.com'
+run_test "site-b certificate served" 'wait_for_cert site-b.example.com'
+run_test "api certificate served" 'wait_for_cert api.example.com'
+
 # Print summary
 echo ""
 log_info "Test Results: ${TESTS_PASSED} passed, ${TESTS_FAILED} failed"

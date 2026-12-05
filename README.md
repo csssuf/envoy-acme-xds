@@ -69,6 +69,8 @@ certificates:
 - `name`: The SDS secret name used in Envoy configuration.
 - `domains`: List of domains to include in the certificate.
 
+Failed issuance attempts are retried per certificate with exponential backoff, starting at 1 minute and growing by a factor of 4 up to one hour. This stays within Let's Encrypt's limit of 5 failed authorizations per domain per hour; the backoff is held in memory, so repeated restarts can still exceed it.
+
 ### Envoy Resources (`envoy`)
 
 This section defines the `listeners` and `clusters` that will be served via xDS. The format matches Envoy's V3 API.
