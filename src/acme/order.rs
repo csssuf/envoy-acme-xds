@@ -221,9 +221,7 @@ impl CertificateOrder {
         let mut logged = false;
 
         while let Some(authz) = authorizations.next().await {
-            let mut authz = authz?;
-            // Refetch, since the cached state predates the validation attempt
-            authz.refresh().await?;
+            let authz = authz?;
             if Self::log_challenge_errors(cert_name, &authz.identifier(), &authz.challenges) {
                 logged = true;
             }
