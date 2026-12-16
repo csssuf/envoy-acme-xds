@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
 use instant_acme::AccountCredentials;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::config::KeyType;
@@ -18,14 +18,22 @@ pub struct StoredCert {
     pub cert_chain_pem: String,
     pub private_key_pem: String,
     pub domains: Vec<String>,
-    pub not_after: DateTime<Utc>,
+    pub not_after: Timestamp,
+}
+
+impl StoredCert {
+    /// Whole days from `now` until the certificate expires, truncated toward zero
+    /// (negative if already expired)
+    pub fn days_until_expiry(&self, now: Timestamp) -> i64 {
+        self.not_after.duration_since(now).as_secs() / 86_400
+    }
 }
 
 /// Certificate metadata stored alongside the cert
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CertMeta {
     domains: Vec<String>,
-    not_after: DateTime<Utc>,
+    not_after: Timestamp,
 }
 
 impl CertificateStorage {
@@ -138,7 +146,7 @@ impl CertificateStorage {
 }
 
 /// Parse expiry date from PEM certificate
-pub fn parse_certificate_expiry(pem: &str) -> Result<DateTime<Utc>> {
+pub fn parse_certificate_expiry(pem: &str) -> Result<Timestamp> {
     use x509_parser::error::{PEMError, X509Error};
     use x509_parser::prelude::*;
 
@@ -158,7 +166,7 @@ pub fn parse_certificate_expiry(pem: &str) -> Result<DateTime<Utc>> {
     let not_after = cert.validity().not_after;
     let timestamp = not_after.timestamp();
 
-    DateTime::from_timestamp(timestamp, 0).ok_or(Error::X509InvalidTimestamp)
+    Timestamp::from_second(timestamp).map_err(|_| Error::X509InvalidTimestamp)
 }
 
 /// Detect the key algorithm of the leaf certificate in a PEM chain
@@ -207,6 +215,45 @@ mod tests {
         let key_pair = KeyPair::generate_for(alg).unwrap();
         let params = CertificateParams::new(vec!["example.com".to_string()]).unwrap();
         params.self_signed(&key_pair).unwrap().pem()
+    }
+
+    #[test]
+    fn test_cert_meta_deserializes_chrono_format() {
+        // Metadata written by earlier versions (chrono) must still load
+        let json = r#"{"domains":["example.com"],"not_after":"2026-03-01T12:34:56Z"}"#;
+        let meta: CertMeta = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            meta.not_after,
+            Timestamp::from_second(1_772_368_496).unwrap()
+        );
+
+        let roundtrip = serde_json::to_string(&meta).unwrap();
+        assert_eq!(roundtrip, json);
+    }
+
+    #[test]
+    fn test_days_until_expiry_truncates_toward_zero() {
+        let now = Timestamp::from_second(1_000_000_000).unwrap();
+        let cert = |offset_secs: i64| StoredCert {
+            cert_chain_pem: String::new(),
+            private_key_pem: String::new(),
+            domains: vec![],
+            not_after: Timestamp::from_second(1_000_000_000 + offset_secs).unwrap(),
+        };
+
+        assert_eq!(cert(30 * 86_400).days_until_expiry(now), 30);
+        assert_eq!(cert(30 * 86_400 - 1).days_until_expiry(now), 29);
+        assert_eq!(cert(86_399).days_until_expiry(now), 0);
+        assert_eq!(cert(-86_399).days_until_expiry(now), 0);
+        assert_eq!(cert(-86_400).days_until_expiry(now), -1);
+    }
+
+    #[test]
+    fn test_parse_certificate_expiry() {
+        let pem = self_signed_pem(&PKCS_ECDSA_P256_SHA256);
+        let not_after = parse_certificate_expiry(&pem).unwrap();
+        // rcgen's default not_after is 4096-01-01T00:00:00Z
+        assert_eq!(not_after.to_string(), "4096-01-01T00:00:00Z");
     }
 
     #[test]

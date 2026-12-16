@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
 use instant_acme::Account;
+use jiff::Timestamp;
 use tokio::sync::RwLock;
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
@@ -132,8 +132,7 @@ impl RenewalManager {
             return Ok(true);
         }
 
-        let now = Utc::now();
-        let days_until_expiry = (cert.not_after - now).num_days();
+        let days_until_expiry = cert.days_until_expiry(Timestamp::now());
 
         debug!(
             name,
@@ -225,8 +224,7 @@ impl RenewalManager {
         for cert_config in &self.certificates.clone() {
             // Check if certificate exists and is valid
             if let Ok(Some(cert)) = self.storage.load_certificate(&cert_config.name).await {
-                let now = Utc::now();
-                let days_until_expiry = (cert.not_after - now).num_days();
+                let days_until_expiry = cert.days_until_expiry(Timestamp::now());
 
                 if days_until_expiry > 0 {
                     info!(
