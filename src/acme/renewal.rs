@@ -219,12 +219,39 @@ impl RenewalManager {
     }
 
     /// Initial certificate issuance for all configured certificates
+    ///
+    /// Every usable stored certificate is delivered to xDS before the first
+    /// order starts. Envoy does not open its listeners, including the one that
+    /// answers HTTP-01 challenges, while it is still waiting for their secrets.
     pub async fn initial_issuance(&mut self) -> Result<()> {
         info!("Performing initial certificate check/issuance");
 
-        for cert_config in &self.certificates.clone() {
+        let pending =
+            Self::load_stored_certificates(&self.storage, &self.xds_state, &self.certificates)
+                .await;
+
+        for cert_config in &pending {
+            info!(name = cert_config.name, "Issuing new certificate");
+            self.renew_or_schedule_retry(cert_config).await;
+        }
+
+        Ok(())
+    }
+
+    /// Load unexpired stored certificates into xDS state
+    ///
+    /// Returns the certificates that need to be issued because they are
+    /// missing, expired or have the wrong key type.
+    async fn load_stored_certificates(
+        storage: &CertificateStorage,
+        xds_state: &XdsState,
+        certificates: &[CertificateConfig],
+    ) -> Vec<CertificateConfig> {
+        let mut pending = Vec::new();
+
+        for cert_config in certificates {
             // Check if certificate exists and is valid
-            if let Ok(Some(cert)) = self.storage.load_certificate(&cert_config.name).await {
+            if let Ok(Some(cert)) = storage.load_certificate(&cert_config.name).await {
                 let now = Utc::now();
                 let days_until_expiry = (cert.not_after - now).num_days();
 
@@ -237,7 +264,7 @@ impl RenewalManager {
                     let mismatch = Self::key_type_mismatch(cert_config, &cert);
 
                     // Load into xDS state
-                    self.xds_state
+                    xds_state
                         .update_secret(&cert_config.name, cert.cert_chain_pem, cert.private_key_pem)
                         .await;
 
@@ -249,11 +276,74 @@ impl RenewalManager {
                 }
             }
 
-            // Certificate is missing, expired or has the wrong key type, issue new one
-            info!(name = cert_config.name, "Issuing new certificate");
-            self.renew_or_schedule_retry(cert_config).await;
+            pending.push(cert_config.clone());
         }
 
-        Ok(())
+        pending
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
+
+    use super::*;
+
+    fn cert_config(name: &str, key_type: KeyType) -> CertificateConfig {
+        CertificateConfig {
+            name: name.to_string(),
+            domains: vec![format!("{name}.example.com")],
+            key_type,
+        }
+    }
+
+    async fn store_p256_cert(storage: &CertificateStorage, name: &str) {
+        let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let params = CertificateParams::new(vec![format!("{name}.example.com")]).unwrap();
+        let cert = StoredCert {
+            cert_chain_pem: params.self_signed(&key_pair).unwrap().pem(),
+            private_key_pem: key_pair.serialize_pem(),
+            domains: vec![format!("{name}.example.com")],
+            not_after: Utc::now() + chrono::Duration::days(60),
+        };
+        storage.save_certificate(name, &cert).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_all_stored_certificates_load_before_issuance() {
+        let dir = std::env::temp_dir().join(format!(
+            "envoy-acme-xds-renewal-test-{}",
+            std::process::id()
+        ));
+        let storage = CertificateStorage::new(dir.clone());
+        storage.init().await.unwrap();
+        store_p256_cert(&storage, "mismatched").await;
+        store_p256_cert(&storage, "current").await;
+        let xds_state = XdsState::new();
+
+        // Certificates needing an order come before the one that is current
+        let pending = RenewalManager::load_stored_certificates(
+            &storage,
+            &xds_state,
+            &[
+                cert_config("missing", KeyType::EcdsaP256),
+                cert_config("mismatched", KeyType::EcdsaP384),
+                cert_config("current", KeyType::EcdsaP256),
+            ],
+        )
+        .await;
+
+        let pending: Vec<_> = pending.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(pending, ["missing", "mismatched"]);
+        let mut loaded: Vec<_> = xds_state
+            .get_secrets()
+            .await
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        loaded.sort();
+        assert_eq!(loaded, ["current", "mismatched"]);
+
+        tokio::fs::remove_dir_all(dir).await.unwrap();
     }
 }
