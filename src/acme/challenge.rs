@@ -8,6 +8,8 @@ use tokio::sync::RwLock;
 pub struct ActiveChallenge {
     pub token: String,
     pub key_authorization: String,
+    /// Domain being validated; used to place the route in the matching virtual host
+    pub domain: String,
     pub cert_name: String,
 }
 

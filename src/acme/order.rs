@@ -52,6 +52,8 @@ impl CertificateOrder {
 
             match authz.status {
                 AuthorizationStatus::Pending => {
+                    let domain = authz.identifier().to_string();
+
                     // Find HTTP-01 challenge
                     let challenge = authz.challenge(ChallengeType::Http01).ok_or_else(|| {
                         Error::ChallengeFailed("No HTTP-01 challenge available".to_string())
@@ -61,6 +63,7 @@ impl CertificateOrder {
                     let active_challenge = ActiveChallenge {
                         token: challenge.token.clone(),
                         key_authorization: challenge.key_authorization().as_str().to_string(),
+                        domain,
                         cert_name: cert_name.to_string(),
                     };
 
