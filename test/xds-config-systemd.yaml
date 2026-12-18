@@ -46,6 +46,10 @@ envoy:
                 stat_prefix: http
                 route_config:
                   name: http_routes
+                  # Pebble validates on port 5001 and sends "Host: <domain>:5001"; ignore
+                  # the port so the dedicated virtual host below is selected for it, as it
+                  # would be for Let's Encrypt's bare Host header on port 80
+                  ignore_port_in_host_matching: true
                   virtual_hosts:
                     - name: all
                       domains: ["*"]
@@ -54,6 +58,19 @@ envoy:
                             prefix: "/"
                           redirect:
                             https_redirect: true
+                    # Dedicated virtual host for one ACME domain. Envoy picks it over "*"
+                    # for api.example.com, so the api certificate is only issued if its
+                    # challenge route is injected here. It answers everything else with a
+                    # 404 (no redirect) so nothing else can satisfy validation.
+                    - name: api_http
+                      domains: ["api.example.com"]
+                      routes:
+                        - match:
+                            prefix: "/"
+                          direct_response:
+                            status: 404
+                            body:
+                              inline_string: "api-dedicated-vhost"
                 http_filters:
                   - name: envoy.filters.http.router
                     typed_config:

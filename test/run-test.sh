@@ -169,6 +169,11 @@ fi
 run_test "Envoy HTTP port" \
     'curl -sf -o /dev/null -w "%{http_code}" http://localhost:8080/ 2>/dev/null | grep -qE "^(200|301|302|308)$"'
 
+# Test: the dedicated api.example.com virtual host on the challenge port is live,
+# so the api certificate checks below prove its challenge route was injected there
+run_test "Dedicated ACME domain virtual host on HTTP port" \
+    '[[ "$(curl -s -H "Host: api.example.com:5001" http://localhost:8080/ 2>/dev/null)" == "api-dedicated-vhost" ]]'
+
 # Helpers for inspecting the certificate Envoy serves for a given SNI name.
 # Prints the EC curve (prime256v1 / secp384r1) or nothing if no cert is served yet.
 served_curve() {
