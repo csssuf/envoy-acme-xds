@@ -1,19 +1,19 @@
 use std::pin::Pin;
 use std::sync::Arc;
 
-use futures::Stream;
-use prost::Message;
-use tonic::{Request, Response, Status, Streaming};
-use tracing::{debug, info};
-use xds_api::pb::envoy::service::discovery::v3::{
+use envoy_types::pb::envoy::config::listener::v3::Listener;
+use envoy_types::pb::envoy::service::discovery::v3::{
     DeltaDiscoveryRequest, DeltaDiscoveryResponse, DiscoveryRequest, DiscoveryResponse,
 };
-use xds_api::pb::envoy::service::listener::v3::listener_discovery_service_server::ListenerDiscoveryService;
-use xds_api::pb::google::protobuf::Any;
+use envoy_types::pb::envoy::service::listener::v3::listener_discovery_service_server::ListenerDiscoveryService;
+use envoy_types::pb::google::protobuf::Any;
+use envoy_types::util::pack_any;
+use futures::Stream;
+use prost::Name;
+use tonic::{Request, Response, Status, Streaming};
+use tracing::{debug, info};
 
 use super::state::XdsState;
-
-const LISTENER_TYPE_URL: &str = "type.googleapis.com/envoy.config.listener.v3.Listener";
 
 pub struct LdsService {
     state: Arc<XdsState>,
@@ -28,13 +28,7 @@ impl LdsService {
         let version = state.version_info().await;
         let listeners = state.get_listeners().await;
 
-        let resources: Vec<Any> = listeners
-            .into_iter()
-            .map(|l| Any {
-                type_url: LISTENER_TYPE_URL.to_string(),
-                value: l.encode_to_vec(),
-            })
-            .collect();
+        let resources: Vec<Any> = listeners.into_iter().map(pack_any).collect();
 
         debug!(
             version = %version,
@@ -42,12 +36,11 @@ impl LdsService {
             "Building LDS response"
         );
 
-        DiscoveryResponse {
-            version_info: version,
-            resources,
-            type_url: LISTENER_TYPE_URL.to_string(),
-            ..Default::default()
-        }
+        let mut response = DiscoveryResponse::default();
+        response.version_info = version;
+        response.resources = resources;
+        response.type_url = Listener::type_url();
+        response
     }
 }
 

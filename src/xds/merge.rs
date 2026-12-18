@@ -1,22 +1,23 @@
-use prost::Message;
-use tracing::{debug, warn};
-use xds_api::pb::envoy::config::cluster::v3::Cluster;
-use xds_api::pb::envoy::config::core::v3::{Address, SocketAddress};
-use xds_api::pb::envoy::config::listener::v3::{Filter, FilterChain, Listener, filter::ConfigType};
-use xds_api::pb::envoy::config::route::v3::{Route, RouteConfiguration, VirtualHost};
-use xds_api::pb::envoy::extensions::filters::http::router::v3::Router;
-use xds_api::pb::envoy::extensions::filters::network::http_connection_manager::v3::{
+use envoy_types::pb::envoy::config::cluster::v3::Cluster;
+use envoy_types::pb::envoy::config::core::v3::{
+    Address, SocketAddress, address, socket_address::PortSpecifier,
+};
+use envoy_types::pb::envoy::config::listener::v3::{
+    Filter, FilterChain, Listener, filter::ConfigType,
+};
+use envoy_types::pb::envoy::config::route::v3::{Route, RouteConfiguration, VirtualHost};
+use envoy_types::pb::envoy::extensions::filters::http::router::v3::Router;
+use envoy_types::pb::envoy::extensions::filters::network::http_connection_manager::v3::{
     HttpConnectionManager, HttpFilter, http_connection_manager::RouteSpecifier, http_filter,
 };
-use xds_api::pb::google::protobuf::Any;
+use envoy_types::util::pack_any;
+use prost::{Message, Name};
+use tracing::{debug, warn};
 
 use crate::acme::ChallengeState;
 use crate::config::{EnvoyWorkloadConfig, deserialize_clusters, deserialize_listener};
 use crate::envoy::{build_acme_challenge_route, listener_port};
 use crate::error::Result;
-
-const HTTP_CONNECTION_MANAGER_TYPE_URL: &str = "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager";
-const ROUTER_TYPE_URL: &str = "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router";
 
 /// An ACME challenge route paired with the domain it validates
 struct DomainRoute {
@@ -160,7 +161,7 @@ impl ConfigMerger {
             for filter in &mut filter_chain.filters {
                 if filter.name == "envoy.filters.network.http_connection_manager"
                     && let Some(ConfigType::TypedConfig(ref mut typed_config)) = filter.config_type
-                    && typed_config.type_url == HTTP_CONNECTION_MANAGER_TYPE_URL
+                    && typed_config.type_url == HttpConnectionManager::type_url()
                 {
                     // Decode HCM
                     if let Ok(mut hcm) =
@@ -235,70 +236,57 @@ impl ConfigMerger {
         }
 
         if !unmatched.is_empty() {
-            let vh = VirtualHost {
-                name: "acme-challenges".to_string(),
-                domains: vec!["*".to_string()],
-                routes: unmatched,
-                ..Default::default()
-            };
-            route_config.virtual_hosts.insert(0, vh);
+            route_config
+                .virtual_hosts
+                .insert(0, Self::catch_all_virtual_host(unmatched));
         }
+    }
+
+    /// Build a `*` virtual host holding only ACME challenge routes
+    fn catch_all_virtual_host(routes: Vec<Route>) -> VirtualHost {
+        let mut vh = VirtualHost::default();
+        vh.name = "acme-challenges".to_string();
+        vh.domains = vec!["*".to_string()];
+        vh.routes = routes;
+        vh
     }
 
     /// Create a new listener for ACME challenges on the configured port
     fn create_acme_listener(routes: Vec<Route>, port: u16) -> Listener {
-        let route_config = RouteConfiguration {
-            name: "acme_routes".to_string(),
-            virtual_hosts: vec![VirtualHost {
-                name: "acme-challenges".to_string(),
-                domains: vec!["*".to_string()],
-                routes,
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
+        let mut route_config = RouteConfiguration::default();
+        route_config.name = "acme_routes".to_string();
+        route_config.virtual_hosts = vec![Self::catch_all_virtual_host(routes)];
 
-        let hcm = HttpConnectionManager {
-            stat_prefix: "acme".to_string(),
-            route_specifier: Some(RouteSpecifier::RouteConfig(route_config)),
-            http_filters: vec![HttpFilter {
-                name: "envoy.filters.http.router".to_string(),
-                config_type: Some(http_filter::ConfigType::TypedConfig(Any {
-                    type_url: ROUTER_TYPE_URL.to_string(),
-                    value: Router::default().encode_to_vec(),
-                })),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
+        let mut router_filter = HttpFilter::default();
+        router_filter.name = "envoy.filters.http.router".to_string();
+        router_filter.config_type = Some(http_filter::ConfigType::TypedConfig(pack_any(
+            Router::default(),
+        )));
 
-        Listener {
-            name: "acme-http".to_string(),
-            address: Some(Address {
-                address: Some(
-                    xds_api::pb::envoy::config::core::v3::address::Address::SocketAddress(
-                        SocketAddress {
-                            address: "0.0.0.0".to_string(),
-                            port_specifier: Some(
-                                xds_api::pb::envoy::config::core::v3::socket_address::PortSpecifier::PortValue(port as u32),
-                            ),
-                            ..Default::default()
-                        },
-                    ),
-                ),
-            }),
-            filter_chains: vec![FilterChain {
-                filters: vec![Filter {
-                    name: "envoy.filters.network.http_connection_manager".to_string(),
-                    config_type: Some(ConfigType::TypedConfig(Any {
-                        type_url: HTTP_CONNECTION_MANAGER_TYPE_URL.to_string(),
-                        value: hcm.encode_to_vec(),
-                    })),
-                }],
-                ..Default::default()
-            }],
-            ..Default::default()
-        }
+        let mut hcm = HttpConnectionManager::default();
+        hcm.stat_prefix = "acme".to_string();
+        hcm.route_specifier = Some(RouteSpecifier::RouteConfig(route_config));
+        hcm.http_filters = vec![router_filter];
+
+        let mut hcm_filter = Filter::default();
+        hcm_filter.name = "envoy.filters.network.http_connection_manager".to_string();
+        hcm_filter.config_type = Some(ConfigType::TypedConfig(pack_any(hcm)));
+
+        let mut filter_chain = FilterChain::default();
+        filter_chain.filters = vec![hcm_filter];
+
+        let mut socket_address = SocketAddress::default();
+        socket_address.address = "0.0.0.0".to_string();
+        socket_address.port_specifier = Some(PortSpecifier::PortValue(port as u32));
+
+        let mut listener_address = Address::default();
+        listener_address.address = Some(address::Address::SocketAddress(socket_address));
+
+        let mut listener = Listener::default();
+        listener.name = "acme-http".to_string();
+        listener.address = Some(listener_address);
+        listener.filter_chains = vec![filter_chain];
+        listener
     }
 }
 
@@ -307,15 +295,20 @@ mod tests {
     use super::*;
 
     fn vhost(name: &str, domains: &[&str]) -> VirtualHost {
-        VirtualHost {
-            name: name.to_string(),
-            domains: domains.iter().map(|d| d.to_string()).collect(),
-            routes: vec![Route {
-                name: format!("{name}-existing"),
-                ..Default::default()
-            }],
-            ..Default::default()
-        }
+        let mut existing = Route::default();
+        existing.name = format!("{name}-existing");
+
+        let mut vh = VirtualHost::default();
+        vh.name = name.to_string();
+        vh.domains = domains.iter().map(|d| d.to_string()).collect();
+        vh.routes = vec![existing];
+        vh
+    }
+
+    fn route_config(virtual_hosts: Vec<VirtualHost>) -> RouteConfiguration {
+        let mut rc = RouteConfiguration::default();
+        rc.virtual_hosts = virtual_hosts;
+        rc
     }
 
     fn challenge_route(domain: &str, token: &str) -> DomainRoute {
@@ -367,14 +360,11 @@ mod tests {
 
     #[test]
     fn routes_go_to_dedicated_vhost_not_wildcard() {
-        let mut rc = RouteConfiguration {
-            virtual_hosts: vec![
-                vhost("remote", &["remote1.example.com", "remote2.example.com"]),
-                vhost("own", &["own.example.com"]),
-                vhost("default", &["*"]),
-            ],
-            ..Default::default()
-        };
+        let mut rc = route_config(vec![
+            vhost("remote", &["remote1.example.com", "remote2.example.com"]),
+            vhost("own", &["own.example.com"]),
+            vhost("default", &["*"]),
+        ]);
 
         ConfigMerger::prepend_routes_to_route_config(
             &mut rc,
@@ -404,10 +394,7 @@ mod tests {
 
     #[test]
     fn unmatched_routes_get_new_catch_all_vhost() {
-        let mut rc = RouteConfiguration {
-            virtual_hosts: vec![vhost("own", &["own.example.com"])],
-            ..Default::default()
-        };
+        let mut rc = route_config(vec![vhost("own", &["own.example.com"])]);
 
         ConfigMerger::prepend_routes_to_route_config(
             &mut rc,
@@ -436,14 +423,11 @@ mod tests {
     fn routes_follow_host_with_port_to_its_vhost() {
         // Envoy matches "own.example.com:5001" only against the port-qualified
         // domain (or "*"), so both virtual hosts must carry the route
-        let mut rc = RouteConfiguration {
-            virtual_hosts: vec![
-                vhost("own", &["own.example.com"]),
-                vhost("own-port", &["own.example.com:5001"]),
-                vhost("default", &["*"]),
-            ],
-            ..Default::default()
-        };
+        let mut rc = route_config(vec![
+            vhost("own", &["own.example.com"]),
+            vhost("own-port", &["own.example.com:5001"]),
+            vhost("default", &["*"]),
+        ]);
 
         ConfigMerger::prepend_routes_to_route_config(
             &mut rc,
@@ -465,10 +449,10 @@ mod tests {
     #[test]
     fn host_with_port_falls_back_to_wildcard_vhost() {
         // Without a port-qualified domain, "own.example.com:5001" hits "*"
-        let mut rc = RouteConfiguration {
-            virtual_hosts: vec![vhost("own", &["own.example.com"]), vhost("default", &["*"])],
-            ..Default::default()
-        };
+        let mut rc = route_config(vec![
+            vhost("own", &["own.example.com"]),
+            vhost("default", &["*"]),
+        ]);
 
         ConfigMerger::prepend_routes_to_route_config(
             &mut rc,
