@@ -15,10 +15,11 @@ pub enum Error {
         source: serde_json::Error,
     },
 
-    #[error("Unsupported type URL for {kind}: {type_url}")]
-    ConfigUnsupportedTypeUrl {
-        kind: &'static str,
-        type_url: String,
+    #[error("Configuration transcode error for {item}: {source}")]
+    ConfigTranscode {
+        item: &'static str,
+        #[source]
+        source: prost::DecodeError,
     },
 
     #[error("ACME error: {0}")]

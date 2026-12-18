@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use envoy_types::pb::envoy::config::cluster::v3::Cluster;
+use envoy_types::pb::envoy::config::listener::v3::Listener;
+use envoy_types::pb::envoy::extensions::transport_sockets::tls::v3::Secret;
 use tokio::sync::{Notify, RwLock, broadcast};
 use tracing::debug;
-use xds_api::pb::envoy::config::cluster::v3::Cluster;
-use xds_api::pb::envoy::config::listener::v3::Listener;
-use xds_api::pb::envoy::extensions::transport_sockets::tls::v3::Secret;
 
 use crate::envoy::build_tls_secret;
 
